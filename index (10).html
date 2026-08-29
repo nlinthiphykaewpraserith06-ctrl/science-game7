@@ -1,0 +1,809 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>WebAR Science: Food Chain Explorer</title>
+    
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;600;800&display=swap" rel="stylesheet">
+    
+    <!-- MediaPipe Hands & Camera Utils -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        :root {
+            --glass-bg: rgba(15, 23, 42, 0.92);
+            --primary: #0ea5e9;
+            --primary-glow: rgba(14, 165, 233, 0.6);
+            --neutral-glass: rgba(30, 41, 59, 0.85);
+            --success: #10b981;
+        }
+
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: none;
+        }
+
+        body {
+            font-family: 'Prompt', sans-serif;
+            margin: 0;
+            overflow: hidden;
+            background-color: #020617;
+            background-image: radial-gradient(circle at 50% 50%, #0f172a, #020617);
+            color: #f8fafc;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        .glass-panel {
+            background: var(--glass-bg);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255,255,255,0.15);
+            border-radius: 1.5rem;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.8);
+        }
+
+        #camera-container { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 1; }
+        .input_video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); opacity: 0.35; }
+        
+        #render-canvas, #game-elements-layer, #ui-layer { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; }
+        #render-canvas { z-index: 2; pointer-events: none; }
+        #game-elements-layer { z-index: 5; pointer-events: none; }
+        #ui-layer { z-index: 10; pointer-events: none; }
+        .pointer-events-auto { pointer-events: auto; }
+
+        /* Enlarged game items & cards (larger green circle elements) and compact drop zones */
+        .game-item {
+            position: absolute; transform: translate(-50%, -50%);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            border-radius: 2rem;
+            background: linear-gradient(135deg, rgba(30, 41, 59, 0.95), rgba(15, 23, 42, 0.95));
+            border: 4px solid rgba(255, 255, 255, 0.35);
+            box-shadow: 0 15px 45px rgba(0, 0, 0, 0.85);
+            width: 320px; height: 410px;
+            cursor: grab;
+            transition: transform 0.08s ease, border-color 0.2s ease;
+            touch-action: none; pointer-events: auto;
+        }
+
+        .game-item:active, .game-item.dragging {
+            cursor: grabbing; transform: translate(-50%, -50%) scale(1.1); z-index: 100 !important;
+            border-color: var(--primary); box-shadow: 0 0 60px var(--primary-glow);
+        }
+
+        .drop-zone {
+            position: absolute; transform: translate(-50%, -50%);
+            border: 3px dashed rgba(255, 255, 255, 0.4); border-radius: 1.5rem;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            background: rgba(15, 23, 42, 0.65); transition: all 0.2s ease;
+            pointer-events: auto; cursor: pointer;
+        }
+
+        .drop-zone.hover-guide { border-color: var(--primary); background: rgba(14, 165, 233, 0.25); transform: translate(-50%, -50%) scale(1.05); }
+        .drop-zone.active { border-color: var(--success); background: rgba(16, 185, 129, 0.3); }
+
+        .chain-arrow {
+            position: absolute; font-size: 3rem; color: rgba(255, 255, 255, 0.85);
+            transform: translate(-50%, -50%); pointer-events: none; text-shadow: 0 0 15px rgba(0,0,0,0.6);
+        }
+
+        .ar-cursor {
+            position: absolute; width: 55px; height: 55px; border-radius: 50%;
+            transform: translate(-50%, -50%); pointer-events: none; z-index: 1000;
+            display: none; transition: width 0.1s, height 0.1s;
+            border: 5px solid var(--primary); background: var(--primary-glow);
+        }
+        .ar-cursor.grabbing { width: 42px; height: 42px; background: var(--primary); box-shadow: 0 0 25px var(--primary-glow); }
+
+        .animate-float { animation: float 3s ease-in-out infinite; }
+        @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+
+        .hint-pulse { animation: hintGlow 1s infinite; }
+        @keyframes hintGlow { 0%, 100% { box-shadow: 0 0 10px rgba(255,255,255,0.2); } 50% { box-shadow: 0 0 45px rgba(250, 204, 21, 0.9); border-color: #facc15; } }
+
+        .custom-scrollbar::-webkit-scrollbar { width: 8px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.6); border-radius: 8px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(14, 165, 233, 0.6); border-radius: 8px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: rgba(14, 165, 233, 0.8); }
+    </style>
+</head>
+<body>
+
+    <div id="camera-container" class="hidden"><video class="input_video" autoplay playsinline muted></video></div>
+    <canvas id="render-canvas"></canvas>
+    
+    <div id="game-elements-layer"></div>
+
+    <div id="ui-layer" class="flex flex-col justify-between">
+        
+        <!-- Top HUD -->
+        <header class="p-5 w-full flex justify-between items-start pointer-events-auto max-w-6xl mx-auto">
+            
+            <div class="glass-panel px-6 py-3 flex items-center space-x-4 border-sky-500/50 hidden" id="hud-score">
+                <div class="w-14 h-14 rounded-full bg-sky-500 flex items-center justify-center font-black text-3xl shadow-lg shadow-sky-500/50 text-white">⭐</div>
+                <div>
+                    <p class="text-sm text-sky-300 font-bold uppercase tracking-wider">คะแนน</p>
+                    <div class="flex space-x-2 items-baseline"><p class="text-4xl font-black text-white" id="ui-score">0</p></div>
+                </div>
+            </div>
+
+            <div class="glass-panel px-8 py-3 flex flex-col items-center justify-center min-w-[180px] hidden" id="hud-time">
+                <p class="text-sm text-gray-300 font-bold uppercase tracking-wider">เวลาที่เหลือ</p>
+                <p class="text-5xl font-black text-emerald-400 transition-all" id="ui-time">40</p>
+                <button id="btn-hint" class="mt-2 bg-yellow-500/20 text-yellow-300 border border-yellow-500/50 px-5 py-1.5 rounded-full text-sm font-bold hover:bg-yellow-500/40 active:scale-95 transition hidden cursor-pointer">💡 ขอคำใบ้</button>
+            </div>
+            
+            <div class="w-32 hidden md:block"></div>
+        </header>
+
+        <main class="flex-1 relative flex items-center justify-center w-full pointer-events-auto px-4 z-20">
+            
+            <!-- Toast Notification Box -->
+            <div id="toast-message" class="fixed top-24 left-1/2 -translate-x-1/2 glass-panel px-6 py-3 bg-rose-900/90 text-rose-200 border border-rose-500/50 text-center font-semibold rounded-2xl hidden z-50 transition-all shadow-2xl"></div>
+
+            <!-- Start Menu -->
+            <div id="screen-start" class="glass-panel p-10 text-center max-w-3xl w-full animate-float">
+                <div class="inline-block px-6 py-2 mb-4 rounded-full bg-sky-500/20 text-sky-300 text-base font-bold border border-sky-400/40">
+                    🎮 โหมดผู้เล่น 1 คน (Single-Player - รูปภาพใหญ่พิเศษ 2 เท่า)
+                </div>
+                <h1 class="text-5xl md:text-6xl font-black mb-6 bg-clip-text text-transparent bg-gradient-to-r from-sky-400 to-emerald-400 leading-tight">
+                    Food Chain Explorer
+                </h1>
+                <p class="text-gray-300 mb-8 text-xl leading-relaxed">
+                    ลากและจัดเรียงสายใยอาหารให้ถูกต้องก่อนหมดเวลา! 
+                    <br>ใช้ <b>นิ้วสัมผัส/เมาส์</b> หรือเปิดกล้องเพื่อใช้ <b>ข้อมือ</b> ควบคุมในโลก AR
+                </p>
+                <div class="flex justify-center space-x-6 mb-10">
+                    <button id="btn-sound" class="bg-slate-800 p-5 rounded-full hover:bg-slate-700 transition text-3xl shadow-lg cursor-pointer">🔊</button>
+                    <button id="btn-ar-toggle" class="bg-slate-800 px-8 py-4 rounded-full hover:bg-slate-700 transition font-bold flex items-center space-x-3 shadow-lg cursor-pointer text-xl">
+                        <div id="status-dot" class="w-4 h-4 rounded-full bg-slate-500"></div>
+                        <span id="ar-mode-label">เปิดกล้อง AR (ใช้ข้อมือบังคับ)</span>
+                    </button>
+                </div>
+                <button id="btn-start" class="w-full py-5 rounded-2xl bg-gradient-to-r from-sky-600 to-emerald-600 hover:from-sky-500 hover:to-emerald-500 text-white font-black text-3xl transition-transform active:scale-95 shadow-[0_0_25px_rgba(255,255,255,0.3)] cursor-pointer">
+                    เริ่มภารกิจ (3 ด่าน) 🚀
+                </button>
+            </div>
+
+            <!-- Level Clear Screen -->
+            <div id="screen-level-clear" class="glass-panel p-4 md:p-6 text-center max-w-3xl w-[95%] max-h-[95vh] flex flex-col hidden z-40 shadow-2xl">
+                <div class="flex items-center justify-center gap-2 mb-1 shrink-0">
+                    <span class="text-3xl md:text-4xl" id="round-winner-emoji">🏁</span>
+                    <h2 class="text-2xl md:text-3xl font-black text-white" id="round-winner-title">จบด่าน!</h2>
+                </div>
+                
+                <div class="bg-sky-950/60 py-2 px-5 rounded-xl border border-sky-500/30 mb-2 md:mb-3 shrink-0 inline-flex items-center justify-center gap-3 mx-auto">
+                    <p class="text-xs md:text-sm text-sky-300 font-bold">คะแนนของคุณ:</p>
+                    <p class="text-2xl md:text-3xl font-black text-sky-400" id="round-score">0</p>
+                </div>
+
+                <div class="bg-slate-950/80 p-3.5 md:p-4 rounded-2xl border border-emerald-500/40 text-left mb-3 md:mb-4 shadow-inner shrink-0">
+                    <h3 class="text-sm md:text-base font-bold text-emerald-400 mb-2 border-b border-emerald-500/30 pb-1.5 flex items-center gap-2">
+                        <span>📚</span> เกร็ดความรู้ประจำด่าน
+                    </h3>
+                    <div id="level-knowledge" class="text-xs md:text-sm text-gray-200 leading-relaxed"></div>
+                </div>
+                
+                <button id="btn-next-level" class="w-full py-3 rounded-xl bg-slate-100 hover:bg-white text-slate-900 font-black text-lg md:text-xl transition-transform active:scale-95 shadow-xl cursor-pointer shrink-0">
+                    ลุยต่อด่านถัดไป ➔
+                </button>
+            </div>
+
+            <!-- Result Screen -->
+            <div id="screen-result" class="glass-panel p-10 text-center max-w-2xl w-[95%] max-h-[90vh] flex flex-col hidden z-40">
+                <div class="text-8xl mb-6 animate-bounce shrink-0">🏆</div>
+                <h2 class="text-5xl font-black mb-5 text-sky-400 shrink-0">ภารกิจสำเร็จ!</h2>
+                
+                <div class="flex flex-col items-center justify-center mb-8 bg-slate-900/80 p-8 rounded-3xl border border-slate-700 shadow-inner shrink-0">
+                    <p class="text-xl text-emerald-400 font-bold mb-3">คะแนนรวมทั้งหมด</p>
+                    <p class="text-7xl font-black text-white drop-shadow-[0_0_15px_rgba(255,255,255,0.5)]" id="final-score">0</p>
+                </div>
+
+                <div class="bg-black/50 p-6 rounded-2xl border border-purple-500/30 text-left mb-8 flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+                    <h3 class="text-xl font-bold text-purple-400 mb-3 border-b border-purple-500/30 pb-2">🌍 รู้หรือไม่?</h3>
+                    <p class="text-base text-gray-300 leading-relaxed">สิ่งมีชีวิตทุกชนิดในระบบนิเวศล้วนมีความสำคัญ หากขาดสิ่งใดสิ่งหนึ่งไป อาจทำให้สมดุลของโซ่อาหาร (Food Chain) และสายใยอาหาร (Food Web) พังทลายได้!</p>
+                </div>
+                
+                <button id="btn-restart" class="w-full py-5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-900 font-black text-2xl transition-transform active:scale-95 shadow-xl cursor-pointer shrink-0">
+                    เล่นใหม่อีกครั้ง 🔄
+                </button>
+            </div>
+        </main>
+    </div>
+
+    <!-- AR Cursor -->
+    <div id="cursor-main" class="ar-cursor"></div>
+
+    <script>
+        function showToast(msg) {
+            const toast = document.getElementById('toast-message');
+            if (!toast) return;
+            toast.textContent = msg;
+            toast.classList.remove('hidden');
+            setTimeout(() => toast.classList.add('hidden'), 3500);
+        }
+
+        function handleImageError(imgEl, fallbackName) {
+            imgEl.onerror = null;
+            imgEl.src = `https://placehold.co/240x240/1e293b/ffffff?text=${encodeURIComponent(fallbackName)}`;
+        }
+
+        class SoundEngine {
+            constructor() {
+                this.ctx = null;
+                this.masterGain = null;
+                this.isMuted = false;
+                this.bgmInterval = null;
+            }
+            initCtx() {
+                if (!this.ctx) {
+                    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                    this.ctx = new AudioCtx();
+                    this.masterGain = this.ctx.createGain();
+                    this.masterGain.gain.setValueAtTime(2.2, this.ctx.currentTime);
+                    this.masterGain.connect(this.ctx.destination);
+                }
+                if (this.ctx.state === 'suspended') this.ctx.resume();
+            }
+            toggleMute() { 
+                this.isMuted = !this.isMuted; 
+                if (this.isMuted) this.stopBGM(); else this.startBGM();
+                return this.isMuted; 
+            }
+            playTone(freq, type, duration, vol) {
+                if (this.isMuted) return;
+                try {
+                    this.initCtx();
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    osc.type = type;
+                    osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+                    gain.gain.setValueAtTime(vol, this.ctx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, this.ctx.currentTime + duration);
+                    osc.connect(gain); gain.connect(this.masterGain);
+                    osc.start(); osc.stop(this.ctx.currentTime + duration);
+                } catch(e){}
+            }
+            playClick() { this.playTone(600, 'sine', 0.1, 0.6); }
+            playGrab() { this.playTone(400, 'triangle', 0.1, 0.5); }
+            playCorrect() { 
+                this.playTone(600, 'sine', 0.1, 0.6);
+                setTimeout(() => this.playTone(850, 'sine', 0.2, 0.7), 80);
+            }
+            playWrong() { this.playTone(200, 'sawtooth', 0.25, 0.6); }
+            playWin() {
+                [523.25, 659.25, 783.99, 1046.50].forEach((f, i) => setTimeout(() => this.playTone(f, 'square', 0.25, 0.5), i * 120));
+            }
+            startBGM() {
+                if (this.isMuted || this.bgmInterval) return;
+                this.initCtx();
+                let noteIdx = 0; const notes = [261.63, 329.63, 392.00, 523.25];
+                this.bgmInterval = setInterval(() => {
+                    this.playTone(notes[noteIdx % notes.length], 'sine', 0.15, 0.28);
+                    noteIdx++;
+                }, 600);
+            }
+            stopBGM() { clearInterval(this.bgmInterval); this.bgmInterval = null; }
+        }
+        const audio = new SoundEngine();
+
+        class ParticleSystem {
+            constructor() {
+                this.canvas = document.getElementById('render-canvas');
+                this.ctx = this.canvas.getContext('2d');
+                this.particles = [];
+                this.resize();
+                window.addEventListener('resize', () => this.resize());
+            }
+            resize() {
+                this.canvas.width = window.innerWidth;
+                this.canvas.height = window.innerHeight;
+            }
+            emit(x, y, color, count = 40) {
+                for (let i = 0; i < count; i++) {
+                    const angle = Math.random() * Math.PI * 2;
+                    const speed = Math.random() * 6 + 2;
+                    this.particles.push({
+                        x, y,
+                        vx: Math.cos(angle) * speed,
+                        vy: Math.sin(angle) * speed,
+                        life: 1.0,
+                        color,
+                        size: Math.random() * 6 + 4
+                    });
+                }
+            }
+            updateAndDraw() {
+                this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+                for (let i = this.particles.length - 1; i >= 0; i--) {
+                    const p = this.particles[i];
+                    p.x += p.vx;
+                    p.y += p.vy;
+                    p.life -= 0.025;
+                    if (p.life <= 0) {
+                        this.particles.splice(i, 1);
+                        continue;
+                    }
+                    this.ctx.save();
+                    this.ctx.globalAlpha = p.life;
+                    this.ctx.fillStyle = p.color;
+                    this.ctx.beginPath();
+                    this.ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+                    this.ctx.fill();
+                    this.ctx.restore();
+                }
+            }
+        }
+        const fx = new ParticleSystem();
+
+        const SCIENCE_DB = {
+            entities: {
+                grass: { name: 'หญ้า', image: 'https://lh3.googleusercontent.com/d/17gXZ3e4ZeRdNsUU1CLvzQvUIGJoaIpJP', type: 'producer' },
+                flower: { name: 'ดอกไม้', image: 'https://lh3.googleusercontent.com/d/1RpymTR8aQ54U5IpOZoWr82YMaUuXDBpU', type: 'producer' },
+                phytoplankton: { name: 'แพลงก์ตอนพืช', image: 'https://lh3.googleusercontent.com/d/1WvzlY_r9bWG9j2O-S8-yrx0IOKnBntse', type: 'producer' },
+                carrot: { name: 'แครอท', image: 'https://lh3.googleusercontent.com/d/19Mk7A1_Tm7zDWzI7a6f-HIT42jimRLXS', type: 'producer' },
+                rabbit: { name: 'กระต่าย', image: 'https://lh3.googleusercontent.com/d/1Dsvs35S220adXFLGdzlDX9aLHdH2LnEL', type: 'consumer' },
+                snake: { name: 'งู', image: 'https://lh3.googleusercontent.com/d/1-kFCSszgneudEEQUS3DBVXlqNUO0GJsu', type: 'consumer' },
+                hawk: { name: 'เหยี่ยว', image: 'https://lh3.googleusercontent.com/d/1-L4wX8rC_h7bfjpZgoHcI-T6CBIQOY5r', type: 'consumer' },
+                small_fish: { name: 'ปลาเล็ก', image: 'https://lh3.googleusercontent.com/d/1cMx_uOj_rNSsPP2XhD4NuRaKzyqMe8q4', type: 'consumer' },
+                big_fish: { name: 'ปลาใหญ่', image: 'https://lh3.googleusercontent.com/d/1lxYL3lVCU0urLKnpFR6bowCWhM-S0Vbj', type: 'consumer' },
+                shark: { name: 'ปลาฉลาม', image: 'https://lh3.googleusercontent.com/d/1N6TOiyPXfqhmysalTN6Cm8iRi8poYped', type: 'consumer' }
+            },
+            levels: [
+                {
+                    type: 'touch_choice',
+                    title: 'ด่าน 1: จำแนกผู้ผลิตและผู้บริโภค',
+                    items: ['grass', 'rabbit', 'flower', 'hawk', 'phytoplankton', 'shark'],
+                    knowledge: `
+                        <div class="space-y-2 text-xs md:text-sm">
+                            <p class="font-bold text-sky-300 text-sm md:text-base border-b border-sky-500/30 pb-1">🌱 ความรู้ด่านที่ 1: ผู้ผลิต vs ผู้บริโภค</p>
+                            <p><b>1. ผู้ผลิต (Producers):</b> สิ่งมีชีวิตที่สังเคราะห์อาหารเองได้ด้วยแสง เช่น <i>หญ้า, ดอกไม้, แพลงก์ตอนพืช</i> ถือเป็นจุดเริ่มต้นของพลังงานในระบบนิเวศ</p>
+                            <p><b>2. ผู้บริโภค (Consumers):</b> สิ่งมีชีวิตที่สร้างอาหารเองไม่ได้ ต้องกินสิ่งมีชีวิตอื่น เช่น <i>กระต่าย, เหยี่ยว, ปลาฉลาม</i></p>
+                            <p class="text-amber-300 bg-amber-950/50 p-2 rounded-xl border border-amber-500/30 text-xs">💡 <b>รู้หรือไม่?</b> หากไม่มีผู้ผลิต ระบบนิเวศจะไม่สามารถคงอยู่ได้เลยเพราะขาดแหล่งพลังงานหลัก!</p>
+                        </div>
+                    `
+                },
+                {
+                    type: 'chain',
+                    title: 'ด่าน 2: โซ่อาหารบนบก',
+                    chainLen: 3,
+                    solution: ['carrot', 'rabbit', 'hawk'],
+                    items: ['hawk', 'carrot', 'rabbit'],
+                    knowledge: `
+                        <div class="space-y-2 text-xs md:text-sm">
+                            <p class="font-bold text-emerald-300 text-sm md:text-base border-b border-emerald-500/30 pb-1">🥕 ความรู้ด่านที่ 2: โซ่อาหารบนบกและการถ่ายทอดพลังงาน</p>
+                            <p><b>ลำดับโซ่อาหาร:</b> 🥕 แครอท (ผู้ผลิต) ➔ 🐇 กระต่าย (ผู้บริโภคอันดับ 1) ➔ 🦅 เหยี่ยว (ผู้บริโภคอันดับสูงสุด)</p>
+                            <p><b>กฎ 10% (Ten Percent Law):</b> เมื่อสิ่งมีชีวิตถูกกิน พลังงานจะถูกส่งต่อไปยังผู้ล่าเพียง <b>10%</b> ส่วนอีก 90% จะสูญเสียไปเป็นพลังงานความร้อนและการดำรงชีวิต</p>
+                            <p class="text-emerald-300 bg-emerald-950/50 p-2 rounded-xl border border-emerald-500/30 text-xs">⚡ ผู้ล่าระดับสูงจึงมีจำนวนน้อยกว่าผู้ผลิตเสมอ เพื่อให้ระบบนิเวศสมดุล</p>
+                        </div>
+                    `
+                },
+                {
+                    type: 'chain',
+                    title: 'ด่าน 3: โซ่อาหารในทะเล',
+                    chainLen: 4,
+                    solution: ['phytoplankton', 'small_fish', 'big_fish', 'shark'],
+                    items: ['big_fish', 'phytoplankton', 'shark', 'small_fish'],
+                    knowledge: `
+                        <div class="space-y-2 text-xs md:text-sm">
+                            <p class="font-bold text-purple-300 text-sm md:text-base border-b border-purple-500/30 pb-1">🌊 ความรู้ด่านที่ 3: โซ่อาหารในทะเลและ Apex Predator</p>
+                            <p><b>ลำดับโซ่อาหารในทะเล:</b> 🌿 แพลงก์ตอนพืช ➔ 🐟 ปลาเล็ก ➔ 🐟 ปลาใหญ่ ➔ 🦈 ปลาฉลาม</p>
+                            <p><b>บทบาทของฉลาม (Apex Predator):</b> ฉลามเป็นผู้ล่าอันดับสูงสุด คอยควบคุมประชากรสัตว์น้ำ ไม่ให้สายพันธุ์ใดสายพันธุ์หนึ่งมีมากเกินไป</p>
+                            <p class="text-purple-300 bg-purple-950/50 p-2 rounded-xl border border-purple-500/30 text-xs">🌊 หากไม่มีผู้ล่าอันดับสูงสุด สมดุลใต้ทะเลจะพังทลายอย่างรวดเร็ว!</p>
+                        </div>
+                    `
+                }
+            ]
+        };
+
+        class ARCamera {
+            constructor() {
+                this.enabled = false;
+                this.video = document.querySelector('.input_video');
+                this.container = document.getElementById('camera-container');
+                this.ai = null; this.camera = null;
+                this.lastProcessTime = 0;
+                this.hand = { x: 0, y: 0, active: false, grabbing: null, cooldown: false };
+            }
+            async toggle() {
+                this.enabled = !this.enabled;
+                const dot = document.getElementById('status-dot');
+                if (this.enabled) {
+                    this.container.classList.remove('hidden');
+                    dot.className = "w-4 h-4 rounded-full bg-amber-500 animate-pulse";
+                    await this.init();
+                } else { this.stop(); }
+            }
+            async init() {
+                try {
+                    if (typeof Hands === 'undefined' || typeof Camera === 'undefined') {
+                        throw new Error('MediaPipe libraries loading...');
+                    }
+                    if (!this.ai) {
+                        this.ai = new Hands({ locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+                        this.ai.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+                        this.ai.onResults(this.onResults.bind(this));
+                    }
+                    if (!this.camera) {
+                        this.camera = new Camera(this.video, { 
+                            onFrame: async () => { 
+                                if (this.enabled && performance.now() - this.lastProcessTime > 40) {
+                                    this.lastProcessTime = performance.now();
+                                    await this.ai.send({ image: this.video }); 
+                                }
+                            }, 
+                            width: 640, height: 480 
+                        });
+                    }
+                    await this.camera.start();
+                    document.getElementById('status-dot').className = "w-4 h-4 rounded-full bg-emerald-500";
+                    audio.playTone(800, 'sine', 0.2, 0.4);
+                } catch(e) { 
+                    this.enabled = false; 
+                    this.stop();
+                    showToast("ไม่สามารถเปิดใช้งานกล้อง AR ได้ หรือระบบกำลังโหลดไลบรารี");
+                }
+            }
+            stop() {
+                if (this.camera) { try { this.camera.stop(); } catch(e){} }
+                this.container.classList.add('hidden');
+                document.getElementById('status-dot').className = "w-4 h-4 rounded-full bg-slate-500";
+                this.hand.active = false;
+            }
+            onResults(results) {
+                if (!this.enabled) return;
+                const w = window.innerWidth; const h = window.innerHeight;
+                this.hand.active = false;
+
+                if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                    const wrist = results.multiHandLandmarks[0][0]; 
+                    this.hand.x = (1 - wrist.x) * w;
+                    this.hand.y = wrist.y * h;
+                    this.hand.active = true;
+                }
+            }
+        }
+
+        class GameEngine {
+            constructor() {
+                this.ar = new ARCamera();
+                this.layer = document.getElementById('game-elements-layer');
+                
+                this.score = 0;
+                this.l1Queue = [];
+                this.isLevelFinished = false;
+                
+                this.state = { screen: 'start', levelIdx: 0, timeLeft: 40, timerInterval: null };
+                this.gameObjects = []; this.dropZones = [];
+                this.activePointerId = null;
+                
+                this.initEvents();
+                this.gameLoop();
+            }
+
+            initEvents() {
+                document.getElementById('btn-start').addEventListener('click', () => { audio.playClick(); this.startGame(); });
+                document.getElementById('btn-next-level').addEventListener('click', () => { audio.playClick(); this.loadLevel(this.state.levelIdx + 1); });
+                document.getElementById('btn-restart').addEventListener('click', () => { audio.playClick(); this.startGame(); });
+                document.getElementById('btn-sound').addEventListener('click', (e) => { e.target.textContent = audio.toggleMute() ? '🔇' : '🔊'; });
+                document.getElementById('btn-ar-toggle').addEventListener('click', () => { audio.playClick(); this.ar.toggle(); });
+                document.getElementById('btn-hint').addEventListener('click', () => { audio.playClick(); this.showHint(); });
+
+                window.addEventListener('pointermove', (e) => this.onPointerMove(e), { passive: false });
+                window.addEventListener('pointerup', (e) => this.onPointerUp(e));
+                window.addEventListener('pointercancel', (e) => this.onPointerUp(e));
+            }
+
+            startGame() {
+                audio.startBGM();
+                document.getElementById('screen-start').classList.add('hidden');
+                document.getElementById('screen-result').classList.add('hidden');
+                document.getElementById('hud-score').classList.remove('hidden');
+                document.getElementById('hud-time').classList.remove('hidden');
+                
+                this.score = 0;
+                this.updateHUD(); 
+                this.loadLevel(0);
+            }
+
+            loadLevel(idx) {
+                if (idx >= SCIENCE_DB.levels.length) return this.endGame();
+                
+                this.state.screen = 'playing'; this.state.levelIdx = idx;
+                this.levelData = SCIENCE_DB.levels[idx];
+                this.layer.innerHTML = '';
+                this.gameObjects = []; this.dropZones = [];
+                this.isLevelFinished = false;
+                this.activePointerId = null;
+                
+                document.getElementById('screen-level-clear').classList.add('hidden');
+                document.getElementById('btn-hint').classList.remove('hidden');
+
+                this.startTimer();
+                const w = window.innerWidth; const h = window.innerHeight; const halfW = w / 2;
+
+                /* Compact drop zones (red circle) and enlarged cards (green circle) */
+                if (this.levelData.type === 'touch_choice') {
+                    const zW = Math.min(260, w * 0.38); const zH = 180;
+                    const yZ = h * 0.30; const yI = h * 0.76;
+                    const gap = w * 0.28;
+
+                    this.createDropZone('producer', halfW - gap, yZ, zW, zH, 'ผู้ผลิต');
+                    this.createDropZone('consumer', halfW + gap, yZ, zW, zH, 'ผู้บริโภค');
+
+                    this.l1Queue = [...this.levelData.items].sort(() => Math.random() - 0.5);
+                    this.spawnL1Item(halfW, yI);
+                } else {
+                    const len = this.levelData.chainLen; 
+                    const slotW = Math.min(w / (len + 0.3), 220);
+                    const zH = 180;
+                    const yZ = h * 0.30; const yI = h * 0.76;
+                    
+                    const startX = halfW - ((len - 1) * slotW) / 2;
+                    for (let i = 0; i < len; i++) {
+                        this.createDropZone(this.levelData.solution[i], startX + (i * slotW), yZ, slotW * 0.88, zH, `${i+1}`);
+                        if (i < len - 1) this.addArrow(startX + (i * slotW) + slotW / 2, yZ);
+                    }
+                    
+                    const items = [...this.levelData.items].sort(() => Math.random() - 0.5);
+                    const spread = Math.min(w * 0.88, 950);
+                    const spawnStartX = len > 1 ? halfW - (spread / 2) : halfW;
+                    
+                    items.forEach((id, i) => {
+                        const ix = len > 1 ? spawnStartX + (spread / (len - 1)) * i : halfW;
+                        this.createGameObject(id, ix, yI + (Math.random() * 20 - 10));
+                    });
+                }
+            }
+
+            addArrow(x, y) {
+                const arr = document.createElement('div'); arr.className = 'chain-arrow'; arr.innerHTML = '➔';
+                arr.style.left = `${x}px`; arr.style.top = `${y}px`; this.layer.appendChild(arr);
+            }
+
+            startTimer() {
+                clearInterval(this.state.timerInterval); this.state.timeLeft = 40;
+                const timeEl = document.getElementById('ui-time');
+                timeEl.textContent = this.state.timeLeft; timeEl.className = "text-5xl font-black text-emerald-400 transition-all";
+                
+                this.state.timerInterval = setInterval(() => {
+                    if (this.state.screen !== 'playing') return;
+                    this.state.timeLeft--; 
+                    timeEl.textContent = this.state.timeLeft;
+                    
+                    if (this.state.timeLeft <= 10) {
+                        timeEl.className = "text-6xl font-black text-rose-500 animate-pulse";
+                        audio.playTone(300, 'square', 0.1, 0.4);
+                    } else if (this.state.timeLeft <= 20) {
+                        timeEl.className = "text-5xl font-black text-amber-400";
+                    }
+
+                    if (this.state.timeLeft <= 0) this.endRound("⏰ หมดเวลา!");
+                }, 1000);
+            }
+
+            addScore(pts) { this.score += pts; this.updateHUD(); }
+            updateHUD() {
+                document.getElementById('ui-score').textContent = this.score;
+            }
+
+            showHint() {
+                document.getElementById('btn-hint').classList.add('hidden');
+                this.dropZones.filter(z => !z.filledBy).forEach(z => {
+                    z.el.classList.add('hint-pulse');
+                    if(this.levelData.type !== 'touch_choice'){
+                        z.el.innerHTML = `<span class="text-white font-black text-2xl">${SCIENCE_DB.entities[z.matchType] ? SCIENCE_DB.entities[z.matchType].name : z.matchType}</span>`;
+                    }
+                });
+            }
+
+            spawnL1Item(x, y) {
+                if (this.state.screen !== 'playing') return;
+                if (this.l1Queue.length === 0) { this.markFinished(); return; }
+                const id = this.l1Queue.shift();
+                this.createGameObject(id, x, y, SCIENCE_DB.entities[id].type);
+            }
+
+            createDropZone(matchType, x, y, w, h, label) {
+                const el = document.createElement('div'); el.className = `drop-zone`;
+                el.style.width = `${w}px`; el.style.height = `${h}px`; el.style.left = `${x}px`; el.style.top = `${y}px`;
+                el.innerHTML = `<span class="text-white/90 font-black text-2xl md:text-3xl">${label}</span>`;
+                this.layer.appendChild(el);
+                const zoneObj = { el, x, y, width: w, height: h, matchType, filledBy: null };
+                
+                if (this.levelData.type === 'touch_choice') {
+                    el.addEventListener('pointerdown', () => {
+                        if (this.state.screen !== 'playing' || this.isLevelFinished) return;
+                        const activeItem = this.gameObjects.find(o => !o.isPlaced);
+                        if (activeItem && !activeItem.cooldown) {
+                            activeItem.cooldown = true;
+                            this.evaluateDrop(activeItem, zoneObj);
+                        }
+                    });
+                }
+                this.dropZones.push(zoneObj);
+            }
+
+            createGameObject(id, x, y, overrideMatchId = null) {
+                const ent = SCIENCE_DB.entities[id];
+                const el = document.createElement('div'); el.className = `game-item`;
+                el.style.left = `${x}px`; el.style.top = `${y}px`;
+                
+                /* Enlarged Image and Card content */
+                el.innerHTML = `
+                    <img src="${ent.image}" class="w-64 h-64 md:w-72 md:h-72 object-contain drop-shadow-2xl mb-3 pointer-events-none" onerror="handleImageError(this, '${ent.name}')"/>
+                    <span class="text-2xl md:text-3xl font-black text-white bg-slate-900/90 px-6 py-2 rounded-xl shadow-lg border border-slate-700">${ent.name}</span>
+                `;
+                
+                const obj = { id: overrideMatchId || id, el, x, y, baseX: x, baseY: y, isPlaced: false, cooldown: false };
+
+                el.addEventListener('pointerdown', (e) => {
+                    if (obj.isPlaced || this.state.screen !== 'playing' || this.isLevelFinished || obj.cooldown) return;
+
+                    e.preventDefault(); e.stopPropagation();
+                    el.setPointerCapture(e.pointerId);
+                    audio.playGrab();
+                    
+                    this.activePointerId = e.pointerId;
+                    this.activeObj = obj;
+                    obj.el.classList.add('dragging');
+                });
+                this.layer.appendChild(el); this.gameObjects.push(obj);
+            }
+
+            onPointerMove(e) {
+                if (this.activePointerId === e.pointerId && this.activeObj) {
+                    e.preventDefault();
+                    const obj = this.activeObj;
+                    
+                    let newX = Math.max(100, Math.min(e.clientX, window.innerWidth - 100));
+                    
+                    obj.x = newX; obj.y = e.clientY;
+                    obj.el.style.left = `${obj.x}px`; obj.el.style.top = `${obj.y}px`;
+
+                    this.dropZones.forEach(z => {
+                        if (z.filledBy) return;
+                        if (Math.hypot(obj.x - z.x, obj.y - z.y) < 180) z.el.classList.add('hover-guide');
+                        else z.el.classList.remove('hover-guide');
+                    });
+                }
+            }
+
+            onPointerUp(e) {
+                if (this.activePointerId === e.pointerId && this.activeObj) {
+                    const obj = this.activeObj;
+                    this.activePointerId = null; this.activeObj = null;
+                    
+                    try { obj.el.releasePointerCapture(e.pointerId); } catch(err){}
+                    obj.el.classList.remove('dragging');
+                    this.dropZones.forEach(z => z.el.classList.remove('hover-guide'));
+                    
+                    let targetZ = null;
+                    for (let z of this.dropZones) {
+                        if (!z.filledBy && Math.hypot(obj.x - z.x, obj.y - z.y) < 180) { targetZ = z; break; }
+                    }
+                    this.evaluateDrop(obj, targetZ);
+                }
+            }
+
+            evaluateDrop(obj, targetZ) {
+                if (targetZ && obj.id === targetZ.matchType) {
+                    audio.playCorrect(); fx.emit(targetZ.x, targetZ.y, '#0ea5e9', 55);
+                    obj.isPlaced = true; obj.x = targetZ.x; obj.y = targetZ.y;
+                    obj.el.style.left = `${obj.x}px`; obj.el.style.top = `${obj.y}px`;
+                    obj.el.classList.add('placed');
+                    targetZ.filledBy = obj; targetZ.el.classList.add('active'); targetZ.el.classList.remove('hint-pulse');
+                    this.addScore(100);
+                    
+                    if (this.levelData.type === 'touch_choice') {
+                        setTimeout(() => { 
+                            obj.el.remove(); targetZ.filledBy = null; targetZ.el.classList.remove('active'); 
+                            this.spawnL1Item(obj.baseX, obj.baseY); 
+                        }, 250);
+                    } else {
+                        if (this.dropZones.filter(z => z.filledBy).length === this.levelData.chainLen) this.markFinished();
+                    }
+                } else {
+                    if (targetZ) audio.playWrong();
+                    obj.cooldown = false;
+                    obj.x = obj.baseX; obj.y = obj.baseY; obj.el.style.left = `${obj.x}px`; obj.el.style.top = `${obj.y}px`;
+                }
+            }
+
+            markFinished() {
+                if (this.isLevelFinished) return;
+                this.isLevelFinished = true;
+                
+                const bonus = this.state.timeLeft * 10 + 200;
+                this.addScore(bonus);
+                setTimeout(() => this.endRound("สำเร็จ! 🌟"), 800);
+            }
+
+            endRound(title) {
+                this.state.screen = 'summary'; clearInterval(this.state.timerInterval); audio.playWin();
+                document.getElementById('btn-hint').classList.add('hidden');
+                document.getElementById('round-winner-title').textContent = title;
+                document.getElementById('round-score').textContent = this.score;
+                document.getElementById('level-knowledge').innerHTML = this.levelData.knowledge;
+                setTimeout(() => document.getElementById('screen-level-clear').classList.remove('hidden'), 500);
+            }
+
+            endGame() {
+                this.state.screen = 'result'; clearInterval(this.state.timerInterval); audio.playWin(); audio.stopBGM();
+                document.getElementById('final-score').textContent = this.score;
+
+                document.getElementById('hud-score').classList.add('hidden');
+                document.getElementById('hud-time').classList.add('hidden');
+                document.getElementById('screen-result').classList.remove('hidden');
+            }
+
+            gameLoop() {
+                fx.updateAndDraw();
+
+                if (this.ar.enabled && this.state.screen === 'playing') {
+                    const cursor = document.getElementById(`cursor-main`);
+                    const hand = this.ar.hand;
+
+                    if (hand.active && !this.isLevelFinished) {
+                        cursor.style.display = 'block'; cursor.style.left = `${hand.x}px`; cursor.style.top = `${hand.y}px`;
+                        
+                        let isHoveringDropZoneL1 = false;
+                        
+                        if(this.levelData.type === 'touch_choice') {
+                            this.dropZones.forEach(z => {
+                                if (Math.hypot(hand.x - z.x, hand.y - z.y) < 180) {
+                                    isHoveringDropZoneL1 = true;
+                                    if(!hand.cooldown) {
+                                        const activeItem = this.gameObjects.find(o => !o.isPlaced);
+                                        if(activeItem && !activeItem.cooldown) {
+                                            hand.cooldown = true; activeItem.cooldown = true;
+                                            this.evaluateDrop(activeItem, z);
+                                            setTimeout(()=> hand.cooldown = false, 800);
+                                        }
+                                    }
+                                }
+                            });
+                        }
+
+                        if(!isHoveringDropZoneL1) {
+                            this.gameObjects.filter(o => !o.isPlaced).forEach(obj => {
+                                if (Math.hypot(obj.x - hand.x, obj.y - hand.y) < 150 && !hand.grabbing && !obj.cooldown) {
+                                    hand.grabbing = obj; obj.el.classList.add('dragging'); cursor.classList.add('grabbing'); audio.playGrab();
+                                }
+                                if (hand.grabbing === obj) {
+                                    obj.x = hand.x; obj.y = hand.y; obj.el.style.left = `${hand.x}px`; obj.el.style.top = `${hand.y}px`;
+                                    this.dropZones.filter(z => !z.filledBy).forEach(z => {
+                                        if (Math.hypot(obj.x - z.x, obj.y - z.y) < 180) z.el.classList.add('hover-guide');
+                                        else z.el.classList.remove('hover-guide');
+                                    });
+                                }
+                            });
+                        }
+                    } else {
+                        cursor.style.display = 'none';
+                        if (hand.grabbing) {
+                            const obj = hand.grabbing; hand.grabbing = null;
+                            obj.el.classList.remove('dragging'); cursor.classList.remove('grabbing');
+                            
+                            let targetZ = null;
+                            for (let z of this.dropZones) {
+                                if (!z.filledBy && Math.hypot(obj.x - z.x, obj.y - z.y) < 180) { targetZ = z; break; }
+                            }
+                            this.evaluateDrop(obj, targetZ);
+                        }
+                    }
+                }
+                requestAnimationFrame(() => this.gameLoop());
+            }
+        }
+
+        window.addEventListener('load', () => { window.Game = new GameEngine(); });
+    </script>
+</body>
+</html>
